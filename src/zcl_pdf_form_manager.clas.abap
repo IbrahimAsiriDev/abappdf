@@ -109,6 +109,22 @@ CLASS zcl_pdf_form_manager DEFINITION
       RAISING
         zcx_pdf.
 
+    CLASS-METHODS read_version
+      IMPORTING
+        iv_form_id         TYPE string
+        iv_version         TYPE ty_version
+      RETURNING
+        VALUE(rs_template) TYPE ty_template
+      RAISING
+        zcx_pdf.
+
+    "Reads one form again from the store; pending changes keep the loaded state.
+    CLASS-METHODS refresh_form
+      IMPORTING
+        iv_form_id TYPE string
+      RAISING
+        zcx_pdf.
+
     CLASS-METHODS get_config
       IMPORTING
         iv_param        TYPE string
@@ -260,10 +276,41 @@ CLASS zcl_pdf_form_manager DEFINITION
     CLASS-METHODS table_ready
       RETURNING VALUE(rv_ready) TYPE abap_bool
       RAISING   zcx_pdf.
+    "it_ids limits the read to these forms; empty reads all forms.
     CLASS-METHODS db_read
+      IMPORTING it_ids       TYPE string_table OPTIONAL
       EXPORTING et_forms     TYPE ty_forms
                 et_templates TYPE ty_templates
       RAISING   zcx_pdf.
+    CLASS-METHODS take_forms
+      IMPORTING it_ids       TYPE string_table
+                it_forms     TYPE ty_forms
+                it_templates TYPE ty_templates.
+    "Unpacking a row is the slow part of reading the store (XML of the whole form,
+    "images included). Rows are unpacked once per session and kept with their
+    "packed content; a row whose stored content is unchanged is not unpacked again.
+    TYPES:
+      BEGIN OF ty_unpacked,
+        form_id  TYPE string,
+        version  TYPE ty_version,
+        content  TYPE xstring,
+        form     TYPE ty_form,
+        template TYPE ty_template,
+      END OF ty_unpacked.
+    CLASS-DATA gt_unpacked TYPE SORTED TABLE OF ty_unpacked WITH UNIQUE KEY form_id version.
+    CLASS-METHODS unpack_row
+      IMPORTING iv_form_id  TYPE string
+                iv_version  TYPE ty_version
+                iv_content  TYPE xstring
+      EXPORTING es_form     TYPE ty_form
+                es_template TYPE ty_template
+      RAISING   zcx_pdf.
+    CLASS-METHODS remember_row
+      IMPORTING iv_form_id  TYPE string
+                iv_version  TYPE ty_version
+                iv_content  TYPE xstring
+                is_form     TYPE ty_form
+                is_template TYPE ty_template.
     CLASS-METHODS db_write_form
       IMPORTING iv_form_id TYPE string
       RAISING   zcx_pdf.
@@ -437,7 +484,7 @@ CLASS zcl_pdf_form_manager IMPLEMENTATION.
       <form>-changed_at = timestamp( ).
     ENDIF.
 
-    "Every save replaces the stored template; iv_new_version is accepted but has no effect.
+    "Every save adds a new version and keeps the older ones.
     rv_version = insert_version( ls_template ).
     persist( ).
   ENDMETHOD.
@@ -491,6 +538,43 @@ CLASS zcl_pdf_form_manager IMPLEMENTATION.
       APPEND ls_row TO rt_templates.
     ENDLOOP.
     SORT rt_templates BY version DESCENDING.
+  ENDMETHOD.
+
+  METHOD read_version.
+    DATA lv_id TYPE string.
+
+    load_store( ).
+    lv_id = normalize_id( iv_form_id ).
+    read_form( lv_id ).
+    READ TABLE gt_templates INTO rs_template WITH KEY form_id = lv_id version = iv_version.
+    IF sy-subrc <> 0.
+      RAISE EXCEPTION TYPE zcx_pdf
+        EXPORTING message = |Version { iv_version } of form { lv_id } was not found|.
+    ENDIF.
+  ENDMETHOD.
+
+  METHOD refresh_form.
+    DATA lv_id TYPE string.
+    DATA lt_ids TYPE string_table.
+    DATA lt_forms TYPE ty_forms.
+    DATA lt_templates TYPE ty_templates.
+
+    IF gv_loaded = abap_false.
+      load_store( ).
+      RETURN.
+    ENDIF.
+    IF gv_dirty = abap_true.
+      RETURN.
+    ENDIF.
+    load_store( ).
+    IF table_ready( ) = abap_false.
+      reload( ).
+      RETURN.
+    ENDIF.
+    lv_id = normalize_id( iv_form_id ).
+    APPEND lv_id TO lt_ids.
+    db_read( EXPORTING it_ids = lt_ids IMPORTING et_forms = lt_forms et_templates = lt_templates ).
+    take_forms( it_ids = lt_ids it_forms = lt_forms it_templates = lt_templates ).
   ENDMETHOD.
 
   METHOD get_config.
@@ -631,6 +715,7 @@ CLASS zcl_pdf_form_manager IMPLEMENTATION.
     DATA ls_template TYPE ty_template.
     DATA ls_row TYPE ty_template.
     DATA lv_max TYPE ty_version.
+    FIELD-SYMBOLS <ls_row> TYPE ty_template.
 
     ls_template = is_template.
     LOOP AT gt_templates INTO ls_row WHERE form_id = ls_template-form_id.
@@ -638,13 +723,16 @@ CLASS zcl_pdf_form_manager IMPLEMENTATION.
         lv_max = ls_row-version.
       ENDIF.
     ENDLOOP.
-
-    "Only one row is kept per form, so the counter simply wraps.
     IF lv_max >= 9999.
-      lv_max = 0.
+      RAISE EXCEPTION TYPE zcx_pdf
+        EXPORTING message = |Form { ls_template-form_id } has reached 9999 versions.|.
     ENDIF.
-    "Saving replaces the stored template: older versions of the form are removed.
-    DELETE gt_templates WHERE form_id = ls_template-form_id.
+
+    "Every save adds a version and keeps the older ones, as in ABAPpdf Cloud.
+    "Only the new version is active.
+    LOOP AT gt_templates ASSIGNING <ls_row> WHERE form_id = ls_template-form_id.
+      <ls_row>-is_active = abap_false.
+    ENDLOOP.
 
     ls_template-version = lv_max + 1.
     ls_template-is_active = abap_true.
@@ -981,6 +1069,12 @@ CLASS zcl_pdf_form_manager IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD db_read.
+    TYPES ty_key TYPE c LENGTH 30.
+    DATA lt_range TYPE RANGE OF ty_key.
+    DATA ls_range LIKE LINE OF lt_range.
+    DATA lv_id TYPE string.
+    DATA lv_by_form TYPE string VALUE 'FORM_ID'.
+    DATA lv_by_version TYPE string VALUE 'VERSION'.
     DATA lr_rows TYPE REF TO data.
     DATA ls_form TYPE ty_form.
     DATA ls_template TYPE ty_template.
@@ -991,15 +1085,27 @@ CLASS zcl_pdf_form_manager IMPLEMENTATION.
     FIELD-SYMBOLS <lv_field> TYPE any.
 
     CLEAR: et_forms, et_templates.
+    LOOP AT it_ids INTO lv_id.
+      ls_range-sign = 'I'.
+      ls_range-option = 'EQ'.
+      ls_range-low = lv_id.
+      APPEND ls_range TO lt_range.
+    ENDLOOP.
     CREATE DATA lr_rows TYPE STANDARD TABLE OF (c_table).
     ASSIGN lr_rows->* TO <lt_rows>.
-    SELECT * FROM (c_table) INTO TABLE <lt_rows>.
+    SELECT * FROM (c_table) WHERE form_id IN @lt_range INTO TABLE @<lt_rows>.
+    "Newest version first: its row carries the current form, because older rows
+    "are not written again on every save.
+    SORT <lt_rows> BY (lv_by_form) ASCENDING (lv_by_version) DESCENDING.
     LOOP AT <lt_rows> ASSIGNING <ls_row>.
+      ASSIGN COMPONENT 'FORM_ID' OF STRUCTURE <ls_row> TO <lv_field>.
+      lv_id = <lv_field>.
       ASSIGN COMPONENT 'VERSION' OF STRUCTURE <ls_row> TO <lv_field>.
       lv_version = <lv_field>.
       ASSIGN COMPONENT 'CONTENT' OF STRUCTURE <ls_row> TO <lv_field>.
       lv_content = <lv_field>.
-      unpack( EXPORTING iv_content = lv_content IMPORTING es_form = ls_form es_template = ls_template ).
+      unpack_row( EXPORTING iv_form_id = lv_id iv_version = lv_version iv_content = lv_content
+                  IMPORTING es_form = ls_form es_template = ls_template ).
       READ TABLE et_forms TRANSPORTING NO FIELDS WITH KEY form_id = ls_form-form_id.
       IF sy-subrc <> 0.
         APPEND ls_form TO et_forms.
@@ -1013,22 +1119,88 @@ CLASS zcl_pdf_form_manager IMPLEMENTATION.
     SORT et_templates BY form_id version.
   ENDMETHOD.
 
-  METHOD db_write_form.
-    DATA lr_row TYPE REF TO data.
+  METHOD take_forms.
+    "These forms are now as stored, in memory and in the base used to detect conflicts.
+    DATA lv_id TYPE string.
     DATA ls_form TYPE ty_form.
     DATA ls_template TYPE ty_template.
+
+    LOOP AT it_ids INTO lv_id.
+      DELETE gt_forms WHERE form_id = lv_id.
+      DELETE gt_templates WHERE form_id = lv_id.
+      DELETE gt_base_forms WHERE form_id = lv_id.
+      DELETE gt_base_templates WHERE form_id = lv_id.
+      LOOP AT it_forms INTO ls_form WHERE form_id = lv_id.
+        APPEND ls_form TO gt_forms.
+        APPEND ls_form TO gt_base_forms.
+      ENDLOOP.
+      LOOP AT it_templates INTO ls_template WHERE form_id = lv_id.
+        APPEND ls_template TO gt_templates.
+        APPEND ls_template TO gt_base_templates.
+      ENDLOOP.
+    ENDLOOP.
+    SORT gt_forms BY form_id.
+    SORT gt_templates BY form_id version.
+    SORT gt_base_forms BY form_id.
+    SORT gt_base_templates BY form_id version.
+  ENDMETHOD.
+
+  METHOD unpack_row.
+    FIELD-SYMBOLS <ls_cached> TYPE ty_unpacked.
+    READ TABLE gt_unpacked ASSIGNING <ls_cached> WITH TABLE KEY form_id = iv_form_id version = iv_version.
+    IF sy-subrc = 0 AND <ls_cached>-content = iv_content.
+      es_form = <ls_cached>-form.
+      es_template = <ls_cached>-template.
+      RETURN.
+    ENDIF.
+    unpack( EXPORTING iv_content = iv_content IMPORTING es_form = es_form es_template = es_template ).
+    remember_row( iv_form_id = iv_form_id iv_version = iv_version iv_content = iv_content
+                  is_form = es_form is_template = es_template ).
+  ENDMETHOD.
+
+  METHOD remember_row.
+    DATA ls_cached TYPE ty_unpacked.
+    DELETE gt_unpacked WHERE form_id = iv_form_id AND version = iv_version.
+    ls_cached-form_id = iv_form_id.
+    ls_cached-version = iv_version.
+    ls_cached-content = iv_content.
+    ls_cached-form = is_form.
+    ls_cached-template = is_template.
+    INSERT ls_cached INTO TABLE gt_unpacked.
+  ENDMETHOD.
+
+  METHOD db_write_form.
+    TYPES:
+      BEGIN OF ty_head,
+        version   TYPE ty_version,
+        is_active TYPE c LENGTH 1,
+      END OF ty_head.
+    DATA lt_heads TYPE STANDARD TABLE OF ty_head WITH EMPTY KEY.
+    DATA ls_head TYPE ty_head.
+    DATA lv_key TYPE c LENGTH 30.
+    DATA lr_row TYPE REF TO data.
+    DATA ls_form TYPE ty_form.
+    DATA ls_base_form TYPE ty_form.
+    DATA ls_template TYPE ty_template.
+    DATA ls_base TYPE ty_template.
     DATA lt_rows TYPE ty_templates.
+    DATA lv_max TYPE ty_version.
+    DATA lv_write TYPE abap_bool.
     FIELD-SYMBOLS <ls_row> TYPE any.
     FIELD-SYMBOLS <lv_field> TYPE any.
 
-    "Bind the ID as data, including IDs loaded from legacy storage.
-    DELETE FROM (c_table) WHERE form_id = @iv_form_id.
+    lv_key = iv_form_id.
     READ TABLE gt_forms INTO ls_form WITH KEY form_id = iv_form_id.
     IF sy-subrc <> 0.
+      "Bind the ID as data, including IDs loaded from legacy storage.
+      DELETE FROM (c_table) WHERE form_id = @iv_form_id.
       RETURN.
     ENDIF.
     LOOP AT gt_templates INTO ls_template WHERE form_id = iv_form_id.
       APPEND ls_template TO lt_rows.
+      IF ls_template-version > lv_max.
+        lv_max = ls_template-version.
+      ENDIF.
     ENDLOOP.
     IF lt_rows IS INITIAL.
       CLEAR ls_template.
@@ -1036,9 +1208,37 @@ CLASS zcl_pdf_form_manager IMPLEMENTATION.
       ls_template-version = '0000'.
       APPEND ls_template TO lt_rows.
     ENDIF.
+
+    "Stored rows that are no longer kept are removed (the 0000 row after the first save).
+    SELECT version, is_active FROM (c_table) WHERE form_id = @lv_key
+      INTO CORRESPONDING FIELDS OF TABLE @lt_heads.
+    LOOP AT lt_heads INTO ls_head.
+      READ TABLE lt_rows TRANSPORTING NO FIELDS WITH KEY version = ls_head-version.
+      IF sy-subrc <> 0.
+        DELETE FROM (c_table) WHERE form_id = @lv_key AND version = @ls_head-version.
+      ENDIF.
+    ENDLOOP.
+
+    READ TABLE gt_base_forms INTO ls_base_form WITH KEY form_id = iv_form_id.
     CREATE DATA lr_row TYPE (c_table).
     ASSIGN lr_row->* TO <ls_row>.
     LOOP AT lt_rows INTO ls_template.
+      "Only changed rows are written: a new version, a version that changed (also when it
+      "became inactive), and the highest version when the form changed (it carries the form).
+      READ TABLE lt_heads INTO ls_head WITH KEY version = ls_template-version.
+      IF sy-subrc <> 0.
+        lv_write = abap_true.
+      ELSE.
+        CLEAR ls_base.
+        READ TABLE gt_base_templates INTO ls_base
+          WITH KEY form_id = iv_form_id version = ls_template-version.
+        lv_write = boolc( ls_template <> ls_base OR
+                          ( ls_template-version = lv_max AND ls_form <> ls_base_form ) ).
+      ENDIF.
+      IF lv_write = abap_false.
+        CONTINUE.
+      ENDIF.
+      DELETE FROM (c_table) WHERE form_id = @lv_key AND version = @ls_template-version.
       CLEAR <ls_row>.
       ASSIGN COMPONENT 'FORM_ID' OF STRUCTURE <ls_row> TO <lv_field>.
       <lv_field> = iv_form_id.
@@ -1046,10 +1246,19 @@ CLASS zcl_pdf_form_manager IMPLEMENTATION.
       <lv_field> = ls_template-version.
       ASSIGN COMPONENT 'IS_ACTIVE' OF STRUCTURE <ls_row> TO <lv_field>.
       <lv_field> = ls_template-is_active.
+      "Each version keeps who saved it and when; the 0000 row uses the form's values.
       ASSIGN COMPONENT 'CHANGED_BY' OF STRUCTURE <ls_row> TO <lv_field>.
-      <lv_field> = ls_form-changed_by.
+      IF ls_template-changed_by IS NOT INITIAL.
+        <lv_field> = ls_template-changed_by.
+      ELSE.
+        <lv_field> = ls_form-changed_by.
+      ENDIF.
       ASSIGN COMPONENT 'CHANGED_AT' OF STRUCTURE <ls_row> TO <lv_field>.
-      <lv_field> = ls_form-changed_at.
+      IF ls_template-changed_at IS NOT INITIAL.
+        <lv_field> = ls_template-changed_at.
+      ELSE.
+        <lv_field> = ls_form-changed_at.
+      ENDIF.
       ASSIGN COMPONENT 'CONTENT' OF STRUCTURE <ls_row> TO <lv_field>.
       <lv_field> = pack( is_form = ls_form is_template = ls_template ).
       INSERT (c_table) FROM <ls_row>.
@@ -1057,6 +1266,9 @@ CLASS zcl_pdf_form_manager IMPLEMENTATION.
         RAISE EXCEPTION TYPE zcx_pdf
           EXPORTING message = |Form { iv_form_id } could not be written to { c_table }|.
       ENDIF.
+      "The next read of this row needs no unpacking.
+      remember_row( iv_form_id = iv_form_id iv_version = ls_template-version iv_content = <lv_field>
+                    is_form = ls_form is_template = ls_template ).
     ENDLOOP.
   ENDMETHOD.
 
@@ -1124,8 +1336,6 @@ CLASS zcl_pdf_form_manager IMPLEMENTATION.
     DATA lt_db_templates TYPE ty_templates.
     DATA lv_lock_key TYPE rstable-varkey.
     DATA lv_lock_id TYPE c LENGTH 30.
-    DATA ls_saved_form TYPE ty_form.
-    DATA ls_saved_template TYPE ty_template.
 
     CLEAR gv_last_request.
     lt_ids = changed_forms( ).
@@ -1166,7 +1376,7 @@ CLASS zcl_pdf_form_manager IMPLEMENTATION.
     TRY.
         "Only the changed forms are checked and rewritten; forms that arrived by
         "transport or were saved by someone else meanwhile stay untouched.
-        db_read( IMPORTING et_forms = lt_db_forms et_templates = lt_db_templates ).
+        db_read( EXPORTING it_ids = lt_ids IMPORTING et_forms = lt_db_forms et_templates = lt_db_templates ).
         LOOP AT lt_ids INTO lv_id.
           IF same_form( iv_form_id = lv_id
                         it_forms_a = lt_db_forms it_templates_a = lt_db_templates
@@ -1189,25 +1399,8 @@ CLASS zcl_pdf_form_manager IMPLEMENTATION.
         "so a later save still notices if they were changed by someone else.
         gt_base_forms = gt_forms.
         gt_base_templates = gt_templates.
-        db_read( IMPORTING et_forms = lt_db_forms et_templates = lt_db_templates ).
-        LOOP AT lt_ids INTO lv_id.
-          DELETE gt_forms WHERE form_id = lv_id.
-          DELETE gt_templates WHERE form_id = lv_id.
-          DELETE gt_base_forms WHERE form_id = lv_id.
-          DELETE gt_base_templates WHERE form_id = lv_id.
-          LOOP AT lt_db_forms INTO ls_saved_form WHERE form_id = lv_id.
-            APPEND ls_saved_form TO gt_forms.
-            APPEND ls_saved_form TO gt_base_forms.
-          ENDLOOP.
-          LOOP AT lt_db_templates INTO ls_saved_template WHERE form_id = lv_id.
-            APPEND ls_saved_template TO gt_templates.
-            APPEND ls_saved_template TO gt_base_templates.
-          ENDLOOP.
-        ENDLOOP.
-        SORT gt_forms BY form_id.
-        SORT gt_templates BY form_id version.
-        SORT gt_base_forms BY form_id.
-        SORT gt_base_templates BY form_id version.
+        db_read( EXPORTING it_ids = lt_ids IMPORTING et_forms = lt_db_forms et_templates = lt_db_templates ).
+        take_forms( it_ids = lt_ids it_forms = lt_db_forms it_templates = lt_db_templates ).
         CLEAR gv_dirty.
         unlock_store( ).
         IF lv_task IS NOT INITIAL.
