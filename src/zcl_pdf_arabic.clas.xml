@@ -5,7 +5,7 @@
    <VSEOCLASS>
     <CLSNAME>ZCL_PDF_ARABIC</CLSNAME>
     <LANGU>E</LANGU>
-    <DESCRIPT>abapPDF Arabic shaping and font</DESCRIPT>
+    <DESCRIPT>ABAPpdf Arabic shaping and font</DESCRIPT>
     <STATE>1</STATE>
     <CLSCCINCL>X</CLSCCINCL>
     <FIXPT>X</FIXPT>

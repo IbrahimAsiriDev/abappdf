@@ -5,7 +5,7 @@
    <VSEOCLASS>
     <CLSNAME>ZCL_PDF_RENDERER</CLSNAME>
     <LANGU>E</LANGU>
-    <DESCRIPT>abapPDF renderer - native engine or Gotenberg</DESCRIPT>
+    <DESCRIPT>ABAPpdf renderer - native engine or Gotenberg</DESCRIPT>
     <STATE>1</STATE>
     <CLSCCINCL>X</CLSCCINCL>
     <FIXPT>X</FIXPT>

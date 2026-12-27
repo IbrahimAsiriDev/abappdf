@@ -1,10 +1,10 @@
-# abapPDF
+# ABAPpdf
 
 PDF form designer and native PDF renderer for SAP, written in pure ABAP.
 
 Design a form in a visual designer inside SAP GUI, bind it to ABAP data with simple `{{FIELD}}` tags, and get a PDF from one method call. No Adobe Document Services, no Smart Forms, no external service. Arabic text is shaped and printed right to left.
 
-![abapPDF Designer](docs/designer.png)
+![ABAPpdf Designer](docs/designer.png)
 
 ## Features
 
@@ -37,7 +37,7 @@ Design a form in a visual designer inside SAP GUI, bind it to ABAP data with sim
 
 - SAP NetWeaver ABAP 7.40 SP08 or higher, or SAP S/4HANA. Developed and tested on the SAP ABAP Cloud Developer Trial 2025 (A4H), using classic ABAP.
 - SAP GUI for Windows for the designer. The Edge (WebView2) browser control is recommended.
-- Classic ABAP (on-premise). For SAP BTP ABAP environment and ABAP Cloud, use [abapPDF Cloud](https://github.com/IbrahimAsiriDev/abappdf-cloud).
+- Classic ABAP (on-premise). For SAP BTP ABAP environment and ABAP Cloud, use [ABAPpdf Cloud](https://github.com/IbrahimAsiriDev/abappdf-cloud).
 
 ## Installation
 

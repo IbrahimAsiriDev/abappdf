@@ -528,7 +528,7 @@ CLASS zcl_pdf_renderer IMPLEMENTATION.
 
         lo_client->request->set_header_field(
           name  = 'User-Agent'
-          value = 'abapPDF' ).
+          value = 'ABAPpdf' ).
         IF iv_body IS NOT INITIAL.
           lo_client->request->set_data( iv_body ).
           lo_client->request->set_content_type( iv_content_type ).

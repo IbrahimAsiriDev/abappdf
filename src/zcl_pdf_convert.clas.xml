@@ -5,7 +5,7 @@
    <VSEOCLASS>
     <CLSNAME>ZCL_PDF_CONVERT</CLSNAME>
     <LANGU>E</LANGU>
-    <DESCRIPT>abapPDF string, xstring and Base64 conversion</DESCRIPT>
+    <DESCRIPT>ABAPpdf string, xstring and Base64 conversion</DESCRIPT>
     <STATE>1</STATE>
     <CLSCCINCL>X</CLSCCINCL>
     <FIXPT>X</FIXPT>

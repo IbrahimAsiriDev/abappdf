@@ -5,7 +5,7 @@
    <VSEOCLASS>
     <CLSNAME>ZCL_PDF_DATA_BINDER</CLSNAME>
     <LANGU>E</LANGU>
-    <DESCRIPT>abapPDF data binder - fills template tags</DESCRIPT>
+    <DESCRIPT>ABAPpdf data binder - fills template tags</DESCRIPT>
     <STATE>1</STATE>
     <CLSCCINCL>X</CLSCCINCL>
     <FIXPT>X</FIXPT>

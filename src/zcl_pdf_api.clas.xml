@@ -5,7 +5,7 @@
    <VSEOCLASS>
     <CLSNAME>ZCL_PDF_API</CLSNAME>
     <LANGU>E</LANGU>
-    <DESCRIPT>abapPDF API - render forms and HTML to PDF</DESCRIPT>
+    <DESCRIPT>ABAPpdf API - render forms and HTML to PDF</DESCRIPT>
     <STATE>1</STATE>
     <CLSCCINCL>X</CLSCCINCL>
     <FIXPT>X</FIXPT>
