@@ -36,7 +36,7 @@ Design a form in a visual designer inside SAP GUI, bind it to ABAP data with sim
 ## Requirements
 
 - SAP NetWeaver ABAP 7.40 SP08 or higher, or SAP S/4HANA. Developed and tested on the SAP ABAP Cloud Developer Trial 2025 (A4H), using classic ABAP.
-- SAP GUI for Windows for the designer. The Edge (WebView2) browser control is recommended.
+- SAP GUI for Windows 7.60 or higher for the designer (tested with 7.60).
 - Classic ABAP (on-premise). For SAP BTP ABAP environment and ABAP Cloud, use [ABAPpdf Cloud](https://github.com/IbrahimAsiriDev/abappdf-cloud).
 
 ## Installation
@@ -53,6 +53,8 @@ Design a form in a visual designer inside SAP GUI, bind it to ABAP data with sim
 Without table `ZPDF_FORMDB` the forms are stored in `INDX(ZP)` (not transportable). To get transportable forms, create the table as described in the program header.
 
 ## Getting started
+
+**New to ABAPpdf?** Follow the [step-by-step guide](docs/getting-started.md): install, create your first form and print it from your own code, with troubleshooting for common setup problems.
 
 1. Run **`ZABAPPDF_STANDALONE`**. On the first start in a client without forms, two demo forms are installed:
    `ZPDF_FLIGHT_MANIFEST` (English) and `ZPDF_FLIGHT_MANIFEST_AR` (Arabic, right to left).
@@ -78,7 +80,7 @@ TYPES: BEGIN OF ty_item,
        END OF ty_doc.
 
 DATA(ls_doc) = VALUE ty_doc(
-  customer = 'ACME'
+  customer = 'Sample Customer Ltd'
   items    = VALUE #( ( name = 'Item 1' amount = '10.00' )
                       ( name = 'Item 2' amount = '25.50' ) ) ).
 
